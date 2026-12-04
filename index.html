@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruffy City</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#05050a;font-family:system-ui,sans-serif;color:#fff}
+canvas{display:block}
+#ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;background:radial-gradient(circle at 50% 30%,#2a1458,#05050a 70%);z-index:5}
+#ui h1{margin:0;font-size:54px;letter-spacing:2px;text-shadow:0 0 24px #a855f7}
+#ui small{opacity:.7}
+.row{display:flex;gap:8px}
+button,input{font:inherit;padding:12px 18px;border-radius:10px;border:1px solid #a855f7;background:#150a2b;color:#fff}
+button{cursor:pointer}button:hover{background:#a855f7}
+input{width:110px;text-transform:uppercase;text-align:center}
+#hud{position:fixed;left:18px;bottom:18px;font-size:22px;font-weight:700;text-shadow:0 0 10px #000;display:none;line-height:1.5}
+#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 4px #000;display:none}
+#hint{position:fixed;bottom:90px;width:100%;text-align:center;font-size:20px;text-shadow:0 0 8px #000}
+#hurt{position:fixed;inset:0;background:#f00;opacity:0;pointer-events:none;transition:opacity .3s}
+#info{position:fixed;top:10px;left:12px;font-size:13px;background:#0008;padding:8px 12px;border-radius:8px;display:none}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1>RUFFY CITY</h1>
+  <small id="load">Lade Modelle … 0%</small>
+  <div class="row"><button id="solo" disabled>Solo spielen</button><button id="host" disabled>Spiel hosten</button></div>
+  <div class="row"><input id="code" maxlength="4" placeholder="CODE"><button id="join" disabled>Beitreten</button></div>
+  <small>WASD laufen · Maus zielen · Klick schießen · F ein-/aussteigen · R nachladen · T zurück zum Start</small>
+</div>
+<div id="cross"></div><div id="hud"></div><div id="hint"></div><div id="hurt"></div><div id="info"></div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+
+// ===== Einstellungen: Falls Auto/Waffe rückwärts schauen, hier auf Math.PI stellen =====
+const CAR_YAW=0, GUN_YAW=0, CITY_WIDTH=700;
+const $=id=>document.getElementById(id), V=(x,y,z)=>new THREE.Vector3(x,y,z);
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.05;
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+scene.environment=new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(),.04).texture;
+scene.fog=new THREE.FogExp2(0xb7c8e0,.0013);
+const sky=new THREE.Mesh(new THREE.SphereGeometry(1800,24,16),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,
+ vertexShader:'varying vec3 p;void main(){p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+ fragmentShader:'varying vec3 p;void main(){float h=clamp(normalize(p).y,0.,1.);gl_FragColor=vec4(mix(vec3(.78,.84,.92),vec3(.18,.4,.8),pow(h,.55)),1.);}'}));
+scene.add(sky);
+const cam=new THREE.PerspectiveCamera(68,innerWidth/innerHeight,.1,2500);
+const sun=new THREE.DirectionalLight(0xfff0d0,3);
+Object.assign(sun.shadow.camera,{left:-70,right:70,top:70,bottom:-70,near:1,far:400}); sun.shadow.mapSize.set(2048,2048); sun.shadow.bias=-.0004;
+sun.castShadow=true; scene.add(sun,sun.target);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(4000,4000),new THREE.MeshStandardMaterial({color:0x2c2f34,roughness:.95}));
+ground.rotation.x=-Math.PI/2; ground.receiveShadow=true; scene.add(ground);
+
+// ===== Modelle laden & automatisch einpassen =====
+const gl=new GLTFLoader(), prog={};
+function load(name,url){return new Promise((res,rej)=>gl.load(url,g=>res(g.scene),e=>{prog[name]=e.loaded/(e.total||1);
+ $('load').textContent='Lade Modelle … '+Math.round(Object.values(prog).reduce((a,b)=>a+b,0)/3*100)+'%'},rej))}
+function fit(root,len){ // längste Achse -> z, auf Länge skalieren, auf Boden stellen, zentrieren
+  const g=new THREE.Group(); g.add(root); g.updateMatrixWorld(true);
+  const b=new THREE.Box3().setFromObject(g), s=b.getSize(V(0,0,0));
+  if(s.x>s.z) root.rotation.y=Math.PI/2;
+  g.updateMatrixWorld(true); b.setFromObject(g); b.getSize(s);
+  root.scale.multiplyScalar(len/Math.max(s.x,s.z));
+  g.updateMatrixWorld(true); b.setFromObject(g); const c=b.getCenter(V(0,0,0));
+  root.position.set(-c.x,-b.min.y,-c.z); return g;
+}
+const shadowify=(o,r=true)=>o.traverse(m=>{if(m.isMesh){m.castShadow=true;m.receiveShadow=r}});
+const boxes=[]; let spawn=V(0,0,0), carProto, gunProto;
+
+Promise.all([load('c','models/lambo.glb'),load('g','models/gun_m4a1.glb'),load('s','models/ccity_building_set_1.glb')]).then(([lambo,gun,city])=>{
+  carProto=fit(lambo,4.6); carProto.rotation.y=CAR_YAW; shadowify(carProto);
+  const cw=new THREE.Group(); cw.add(carProto); carProto=cw;
+  gunProto=fit(gun,.95); gunProto.rotation.y=GUN_YAW; const gw=new THREE.Group(); gw.add(gunProto); gunProto=gw; shadowify(gunProto,false);
+  const cg=fit(city,CITY_WIDTH); scene.add(cg); shadowify(cg); cg.updateMatrixWorld(true);
+  const cb=new THREE.Box3().setFromObject(cg);
+  cg.traverse(m=>{if(m.isMesh){const b=new THREE.Box3().setFromObject(m),s=b.getSize(V(0,0,0)); if(s.y>3&&s.x>1.5&&s.z>1.5&&s.x<250&&s.z<250)boxes.push(b)}});
+  spawn=V((cb.min.x+cb.max.x)/2,0,cb.min.z-10);
+  ['solo','host','join'].forEach(i=>$(i).disabled=false); $('load').textContent='Bereit – '+boxes.length+' Gebäude';
+});
+
+// ===== Spielzustand =====
+const me={id:Math.random().toString(36).slice(2,8),pos:V(0,0,0),yaw:0,pitch:0,hp:100,ammo:30,reload:0,inCar:false,
+ car:{x:0,z:0,rot:0,v:0},color:Math.floor(Math.random()*0xffffff)};
+let player, car, gun, flash, started=false, locked=false, shooting=false, fireT=0, hurtT=0;
+const keys={}, remotes={};
+
+function avatar(color){
+  const g=new THREE.Group(), m=new THREE.MeshStandardMaterial({color,roughness:.6});
+  const b=new THREE.Mesh(new THREE.CapsuleGeometry(.3,1,6,12),m); b.position.y=.9;
+  const h=new THREE.Mesh(new THREE.SphereGeometry(.2,16,12),new THREE.MeshStandardMaterial({color:0xe0b79a})); h.position.y=1.7;
+  g.add(b,h); shadowify(g); return g;
+}
+function collide(p,r){let hit=false;
+  for(const b of boxes){ if(p.x>b.min.x-r&&p.x<b.max.x+r&&p.z>b.min.z-r&&p.z<b.max.z+r){
+    const dx=Math.min(p.x-b.min.x+r,b.max.x+r-p.x), dz=Math.min(p.z-b.min.z+r,b.max.z+r-p.z);
+    if(dx<dz)p.x+=(p.x-b.min.x<b.max.x-p.x?-dx:dx); else p.z+=(p.z-b.min.z<b.max.z-p.z?-dz:dz); hit=true}}
+  return hit}
+
+function start(){
+  started=true; $('ui').style.display='none'; ['hud','cross','info'].forEach(i=>$(i).style.display='block');
+  player=avatar(me.color); scene.add(player);
+  gun=gunProto.clone(true); gun.position.set(-.28,1.25,.45); player.add(gun);
+  flash=new THREE.PointLight(0xffc060,0,12); gun.add(flash); flash.position.set(0,0,.6);
+  car=carProto.clone(true); scene.add(car);
+  respawn(); renderer.domElement.requestPointerLock?.();
+}
+function respawn(){me.pos.copy(spawn); me.hp=100; me.ammo=30; me.inCar=false; me.car.x=spawn.x+5; me.car.z=spawn.z-2; me.car.rot=0; me.car.v=0}
+
+// ===== Steuerung =====
+addEventListener('keydown',e=>{keys[e.code]=true; if(!started)return;
+  if(e.code=='KeyF'){ if(me.inCar){me.inCar=false; me.pos.set(me.car.x-Math.cos(me.car.rot)*2.6,0,me.car.z+Math.sin(me.car.rot)*2.6); me.yaw=me.car.rot}
+    else if(Math.hypot(me.pos.x-me.car.x,me.pos.z-me.car.z)<5){me.inCar=true;me.car.v=0}}
+  if(e.code=='KeyR'&&!me.inCar&&me.reload<=0&&me.ammo<30)me.reload=1.4;
+  if(e.code=='KeyT'){const c=me.pos.clone();respawn();me.hp=100}});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('mousemove',e=>{if(!locked)return; me.yaw-=e.movementX*.0023; me.pitch=THREE.MathUtils.clamp(me.pitch+e.movementY*-.0023,-.9,.9)});
+addEventListener('mousedown',e=>{if(!started)return; if(!locked)renderer.domElement.requestPointerLock(); else shooting=true});
+addEventListener('mouseup',()=>shooting=false);
+document.addEventListener('pointerlockchange',()=>locked=document.pointerLockElement===renderer.domElement);
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+// ===== Ton =====
+let ac; function shot(){ac=ac||new AudioContext(); const n=ac.createBuffer(1,ac.sampleRate*.12,ac.sampleRate),d=n.getChannelData(0);
+  for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3); const s=ac.createBufferSource(); s.buffer=n; const g=ac.createGain(); g.gain.value=.35; s.connect(g).connect(ac.destination); s.start()}
+
+// ===== Schießen =====
+const tracers=[];
+function fire(){
+  me.ammo--; shot(); flash.intensity=40; setTimeout(()=>flash.intensity=0,50);
+  const o=cam.getWorldPosition(V(0,0,0)), d=cam.getWorldDirection(V(0,0,0)), ray=new THREE.Ray(o,d);
+  let best=300, victim=null;
+  for(const b of boxes){const p=ray.intersectBox(b,V(0,0,0)); if(p){const t=o.distanceTo(p); if(t<best){best=t;victim=null}}}
+  for(const id in remotes){const r=remotes[id]; const c=V(r.s.x,1,r.s.z); const oc=c.clone().sub(o), t=oc.dot(d);
+    if(t>0&&t<best&&oc.addScaledVector(d,-t).length()<.7){best=t;victim=id}}
+  if(victim)send({t:'hit',to:victim,dmg:25});
+  const mz=gun.getWorldPosition(V(0,0,0)).addScaledVector(d,.6), end=o.clone().addScaledVector(d,best);
+  const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([mz,end]),new THREE.LineBasicMaterial({color:0xffe08a})); scene.add(l); tracers.push([l,.06]);
+}
+function hurt(n){me.hp-=n; $('hurt').style.opacity=.5; hurtT=.25; if(me.hp<=0)respawn()}
+
+// ===== Multiplayer (PeerJS, Raumcode) =====
+let peer, conns=[], isHost=false;
+function send(d){d.f=me.id; conns.forEach(c=>c.open&&c.send(d))}
+function wire(c){c.on('open',()=>{conns.push(c);$('info').textContent='Online · Spieler: '+(conns.length+1)});
+  c.on('data',d=>{ if(isHost)conns.forEach(x=>x!==c&&x.open&&x.send(d));
+    if(d.t=='s'){ if(!remotes[d.f]){const a=avatar(d.col),k=carProto.clone(true); scene.add(a,k); remotes[d.f]={a,k,s:d}} Object.assign(remotes[d.f],{s:d,t:performance.now()}) }
+    else if(d.t=='hit'&&d.to==me.id)hurt(d.dmg)});
+  c.on('close',()=>conns=conns.filter(x=>x!==c))}
+function net(host,code){ start(); isHost=host; $('info').textContent=host?'Raumcode: '+code+' (Freunde geben das im Menü ein)':'Verbinde …';
+  peer=host?new Peer('ruffycity-'+code):new Peer();
+  if(host)peer.on('connection',wire); else peer.on('open',()=>wire(peer.connect('ruffycity-'+code)));
+  peer.on('error',e=>$('info').textContent='Netzwerkfehler: '+e.type)}
+$('solo').onclick=start;
+$('host').onclick=()=>net(true,Math.random().toString(36).slice(2,6).toUpperCase());
+$('join').onclick=()=>$('code').value.length==4&&net(false,$('code').value.toUpperCase());
+setInterval(()=>{if(!started||!conns.length)return;
+  send({t:'s',col:me.color,x:me.pos.x,z:me.pos.z,ry:me.yaw,cx:me.car.x,cz:me.car.z,cr:me.car.rot,ic:me.inCar,pit:me.pitch})},50);
+
+// ===== Loop =====
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(.05,clock.getDelta()); if(!started){renderer.render(scene,cam);cam.position.set(0,30,0);return}
+  const k=me.car, f=(keys.KeyW?1:0)-(keys.KeyS?1:0), s=(keys.KeyA?1:0)-(keys.KeyD?1:0);
+  if(me.inCar){
+    k.v+=((keys.KeyW?30:0)-(keys.KeyS?(k.v>0?50:20):0))*dt; if(keys.Space)k.v-=Math.sign(k.v)*Math.min(Math.abs(k.v),70*dt);
+    k.v-=k.v*.35*dt; k.v=THREE.MathUtils.clamp(k.v,-14,62);
+    k.rot+=s*Math.min(1,Math.abs(k.v)/9)*1.6*dt*Math.sign(k.v||1);
+    const p=V(k.x+Math.sin(k.rot)*k.v*dt,0,k.z+Math.cos(k.rot)*k.v*dt);
+    if(collide(p,1.5))k.v*=.4; k.x=p.x;k.z=p.z; me.pos.set(k.x,0,k.z);
+  } else {
+    const sp=keys.ShiftLeft?8.5:5, mv=V(Math.sin(me.yaw)*f+Math.cos(me.yaw)*s,0,Math.cos(me.yaw)*f-Math.sin(me.yaw)*s);
+    if(mv.lengthSq())mv.normalize().multiplyScalar(sp*dt); me.pos.add(mv); collide(me.pos,.5);
+    fireT-=dt; if(me.reload>0){me.reload-=dt; if(me.reload<=0)me.ammo=30}
+    if(shooting&&locked&&fireT<=0&&me.ammo>0&&me.reload<=0){fire();fireT=.09}
+  }
+  if(hurtT>0){hurtT-=dt;if(hurtT<=0)$('hurt').style.opacity=0}
+  player.visible=!me.inCar; player.position.copy(me.pos); player.rotation.y=me.yaw; gun.rotation.x=-me.pitch;
+  car.position.set(k.x,0,k.z); car.rotation.y=k.rot;
+  // Kamera
+  const head=me.pos.clone().setY(1.6), tgt=cam.position.clone();
+  if(me.inCar){const b=V(-Math.sin(k.rot)*9,3.2,-Math.cos(k.rot)*9); tgt.copy(V(k.x,0,k.z).add(b)); cam.position.lerp(tgt,1-Math.pow(.002,dt)); cam.lookAt(k.x+Math.sin(k.rot)*5,1.3,k.z+Math.cos(k.rot)*5)}
+  else{const fw=V(Math.sin(me.yaw)*Math.cos(me.pitch),Math.sin(me.pitch),Math.cos(me.yaw)*Math.cos(me.pitch)), r=V(-Math.cos(me.yaw),0,Math.sin(me.yaw));
+    cam.position.copy(head).addScaledVector(fw,-3.1).addScaledVector(r,.7); cam.position.y=Math.max(.4,cam.position.y);
+    cam.lookAt(head.clone().addScaledVector(r,.7).addScaledVector(fw,30))}
+  $('cross').style.display=me.inCar?'none':'block';
+  // Remote-Spieler
+  const now=performance.now();
+  for(const id in remotes){const r=remotes[id],t=r.s; if(now-r.t>4000){scene.remove(r.a,r.k);delete remotes[id];continue}
+    r.a.visible=!t.ic; r.a.position.lerp(V(t.x,0,t.z),.3); r.a.rotation.y=t.ry; r.k.position.lerp(V(t.cx,0,t.cz),.3); r.k.rotation.y=t.cr}
+  for(let i=tracers.length-1;i>=0;i--){tracers[i][1]-=dt; if(tracers[i][1]<=0){scene.remove(tracers[i][0]);tracers.splice(i,1)}}
+  sun.position.set(me.pos.x+70,110,me.pos.z+40); sun.target.position.copy(me.pos); sky.position.copy(cam.position);
+  $('hud').innerHTML='❤ '+Math.max(0,me.hp)+(me.inCar?'<br>'+Math.round(Math.abs(k.v)*3.6)+' km/h':'<br>'+(me.reload>0?'Nachladen …':'Munition '+me.ammo+'/30'));
+  $('hint').textContent=!me.inCar&&Math.hypot(me.pos.x-k.x,me.pos.z-k.z)<5?'F – einsteigen':(me.inCar?'F – aussteigen':'');
+  renderer.render(scene,cam);
+});
+</script>
+</body>
+</html>
